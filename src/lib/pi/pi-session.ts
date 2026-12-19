@@ -129,18 +129,33 @@ export const piSession = {
       const call: Promise<boolean> = PiRuntime
         .authenticate(['username', 'payments'], (p: unknown) => { void resolveIncomplete(p); })
         .then((result: unknown) => {
-          const t = (result as { accessToken?: unknown } | null)?.accessToken;
-          if (typeof t === 'string' && t) piAccessToken = t;
-          const u = (result as { user?: { username?: unknown } } | null)?.user?.username;
-          if (typeof u === 'string' && u) piUser = u;
-          authenticated = true;      // any answer from Pi is a live session
-          writeTrace(SIGNIN_TRACE, { result: 'ok' });
+          // Only the CURRENT handshake writes the session (token, user, signed-in):
+          // a superseded warm-up that answers late must not overwrite the tap's
+          // result, nor mark the page signed in after the tap failed. Every current
+          // handshake replaces the token: an answer with no usable token clears the
+          // old one, so a payment never carries a token from an earlier sign-in
+          // (the payment service checks the payer with it, Tec-core-backend #589).
+          const current = gen === generation;
+          if (current) {
+            const t = (result as { accessToken?: unknown } | null)?.accessToken;
+            piAccessToken = typeof t === 'string' && t ? t : null;
+            const u = (result as { user?: { username?: unknown } } | null)?.user?.username;
+            piUser = typeof u === 'string' && u ? u : null;
+            authenticated = true;    // the current answer from Pi is a live session
+          }
+          // The trace shows the CURRENT handshake's outcome for /pi-test: a superseded
+          // warm-up that settles late must not overwrite it.
+          if (current) writeTrace(SIGNIN_TRACE, { result: 'ok' });
+          // Pi did answer a handshake in this app — the visit counts either way (F3).
           announceSignedIn();
-          return true;
+          // A superseded handshake reports the session as it stands now.
+          return current || authenticated;
         })
         .catch((e: unknown) => {
-          writeTrace(SIGNIN_TRACE, { result: 'error', error: String((e as Error)?.message ?? e).slice(0, 200) });
-          if (gen === generation) { authenticated = false; piAccessToken = null; }
+          if (gen === generation) {
+            writeTrace(SIGNIN_TRACE, { result: 'error', error: String((e as Error)?.message ?? e).slice(0, 200) });
+            authenticated = false; piAccessToken = null;
+          }
           return false;
         })
         .finally(() => { if (inFlight === call) inFlight = null; });
