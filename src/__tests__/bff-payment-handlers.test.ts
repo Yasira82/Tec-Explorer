@@ -97,6 +97,57 @@ describe('POST /api/bff/payment/approve', () => {
   });
 });
 
+describe('POST /api/bff/payment/approve — pi_access_token (Tec-core-backend #589)', () => {
+  const okGateway = () => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+    ok: true, status: 200, json: async () => ({ approved: true }),
+  } as Response);
+
+  it('forwards pi_access_token to the gateway with the approve', async () => {
+    const fetchSpy = okGateway();
+    const { POST } = await import('@/app/api/bff/payment/approve/route');
+    const res = await POST(makeReq({
+      url: 'http://localhost/api/bff/payment/approve',
+      cookies: { tec_access_token: 'tok' },
+      body: { payment_id: 'p1', pi_payment_id: 'pi1', pi_access_token: 'pi-token-abc' },
+    }));
+    expect(res.status).toBe(200);
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${GW}/api/payment/approve`);
+    expect(JSON.parse(String(init.body))).toEqual({ payment_id: 'p1', pi_payment_id: 'pi1', pi_access_token: 'pi-token-abc' });
+    fetchSpy.mockRestore();
+  });
+
+  it('still forwards an approve without it (older clients), with no pi_access_token key', async () => {
+    const fetchSpy = okGateway();
+    const { POST } = await import('@/app/api/bff/payment/approve/route');
+    await POST(makeReq({
+      url: 'http://localhost/api/bff/payment/approve',
+      cookies: { tec_access_token: 'tok' },
+      body: { payment_id: 'p1', pi_payment_id: 'pi1' },
+    }));
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ payment_id: 'p1', pi_payment_id: 'pi1' });
+    fetchSpy.mockRestore();
+  });
+
+  it.each([
+    ['empty',      ''],
+    ['too long',   'x'.repeat(4097)],
+    ['not a string', 123],
+  ])('rejects a pi_access_token that is %s with 400 and calls nothing', async (_label, value) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const { POST } = await import('@/app/api/bff/payment/approve/route');
+    const res = await POST(makeReq({
+      url: 'http://localhost/api/bff/payment/approve',
+      cookies: { tec_access_token: 'tok' },
+      body: { payment_id: 'p1', pi_payment_id: 'pi1', pi_access_token: value },
+    }));
+    expect(res.status).toBe(400);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+});
+
 // ── /api/bff/payment/complete ───────────────────────────────────
 describe('POST /api/bff/payment/complete', () => {
   it('returns 401 when token missing', async () => {

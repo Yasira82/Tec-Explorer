@@ -159,7 +159,12 @@ export const createU2APayment = async (
             try {
               const res = await fetch('/api/bff/payment/approve', {
                 method: 'POST', credentials: 'include', headers,
-                body: JSON.stringify({ payment_id: internalId, pi_payment_id: piPaymentId }),
+                // Pi's token from this app's handshake lets the payment service check
+                // that the Pioneer paying is the signed-in account (Tec-core-backend #589).
+                body: JSON.stringify({
+                  payment_id: internalId, pi_payment_id: piPaymentId,
+                  ...(piSession.accessToken ? { pi_access_token: piSession.accessToken } : {}),
+                }),
               });
               if (!res.ok) {
                 const err = await res.json().catch(() => ({}));

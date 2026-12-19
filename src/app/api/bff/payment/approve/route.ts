@@ -5,9 +5,14 @@ import { z } from 'zod';
 // ⚠️ DO NOT add a route-level CSRF check here. (KB C-12 §11; CI guard blocks it.)
 const GW = process.env.API_GATEWAY_URL ?? '';
 
+// pi_access_token: Pi's token from Pi.authenticate in THIS app, sent so the payment
+// service can check (Pi /v2/me) that the Pioneer paying is the signed-in account
+// (Tec-core-backend PR #589). Passed through once, never stored or logged here.
+// Optional until every app sends it; the payment service decides whether it is required.
 const ApproveSchema = z.object({
-  payment_id:    z.string().min(1),
-  pi_payment_id: z.string().min(1),
+  payment_id:      z.string().min(1),
+  pi_payment_id:   z.string().min(1),
+  pi_access_token: z.string().min(1).max(4096).optional(),
 });
 
 export async function POST(req: NextRequest) {
