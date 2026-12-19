@@ -143,15 +143,19 @@ export const piSession = {
             piUser = typeof u === 'string' && u ? u : null;
             authenticated = true;    // the current answer from Pi is a live session
           }
-          writeTrace(SIGNIN_TRACE, { result: 'ok' });
+          // The trace shows the CURRENT handshake's outcome for /pi-test: a superseded
+          // warm-up that settles late must not overwrite it.
+          if (current) writeTrace(SIGNIN_TRACE, { result: 'ok' });
           // Pi did answer a handshake in this app — the visit counts either way (F3).
           announceSignedIn();
           // A superseded handshake reports the session as it stands now.
           return current || authenticated;
         })
         .catch((e: unknown) => {
-          writeTrace(SIGNIN_TRACE, { result: 'error', error: String((e as Error)?.message ?? e).slice(0, 200) });
-          if (gen === generation) { authenticated = false; piAccessToken = null; }
+          if (gen === generation) {
+            writeTrace(SIGNIN_TRACE, { result: 'error', error: String((e as Error)?.message ?? e).slice(0, 200) });
+            authenticated = false; piAccessToken = null;
+          }
           return false;
         })
         .finally(() => { if (inFlight === call) inFlight = null; });
