@@ -11,10 +11,14 @@ import { THEME_BOOT_SCRIPT } from '@/lib-client/theme';
 import { ArrivalReport } from '@/components/pioneer/ArrivalReport';
 import { QuestReturn } from '@/components/pioneer/QuestReturn';
 import { SAFE_BOTTOM_BOOT_SCRIPT } from '@/lib/safe-bottom';
+import { APP_META } from '@/lib/app-meta';
 
 export const metadata: Metadata = {
-  title:       'TEC Explorer — Discover the Pi economy',
-  description: 'Find Pi-accepting businesses, services, and opportunities near you. The discovery layer of the TEC Federated Platform.',
+  title:       APP_META.name,
+  description: APP_META.description,
+  applicationName: APP_META.name,
+  openGraph: { title: APP_META.name, description: APP_META.description, siteName: APP_META.name, type: 'website' },
+  twitter:   { card: 'summary', title: APP_META.name, description: APP_META.description },
 };
 
 export default function RootLayout({

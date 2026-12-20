@@ -1,69 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cookieDomainFor } from '@/lib/cookie-domain';
+import {
+  REFRESH_COOKIE, REJECTED_COOKIE, refreshAtGateway, writeRotated, isMarkedRejected, markRejected, clearRejected,
+} from '@/lib/session-refresh';
 
-// Refreshes the access token via the gateway. CSRF enforced in middleware.
-const GW = process.env.API_GATEWAY_URL;
+// Refreshes the session on request. CSRF enforced in middleware.
+//
+// It used to send the ACCESS token where auth-service expects the REFRESH token, so it
+// never succeeded (TEC-AUDIT-0029). It now spends the HttpOnly refresh cookie through the
+// same single-flight helper the middleware uses — one rule, one place (C-123 §4) — and
+// renews the access token with tec_user + tec_csrf on THIS response.
+// Every refresh rejection carries this code. The browser must NOT sign out on it: the
+// rejection can be a lost race with a parallel rotation, and a sign-out response landing
+// after the winner's would delete the rotated refresh cookie (#67, GPT round 2 P1).
+// Nothing here can prove a token is truly dead, so only an explicit logout clears it.
+const REJECTED_BODY = { error: 'Refresh token rejected', code: 'REFRESH_REJECTED' } as const;
 
 export async function POST(req: NextRequest) {
-  try {
-    const token   = req.cookies.get('tec_access_token')?.value;
-    const refresh = req.cookies.get('tec_refresh_token')?.value;
+  const refresh = req.cookies.get(REFRESH_COOKIE)?.value;
+  const gateway = process.env.API_GATEWAY_URL;
+  if (!refresh) return NextResponse.json({ error: 'No refresh token' }, { status: 401 });
+  // No gateway configured is an outage, not a refusal: 503, so the browser keeps the session.
+  if (!gateway) return NextResponse.json({ error: 'Refresh unavailable' }, { status: 503 });
 
-    const res = await fetch(`${GW}/api/auth/refresh`, {
-      method:  'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token   ? { Authorization: `Bearer ${token}` }      : {}),
-        ...(refresh ? { Cookie: `tec_refresh_token=${refresh}` } : {}),
-      },
-      body: JSON.stringify({ refreshToken: refresh }),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return NextResponse.json(data, { status: res.status });
-
-    const newToken = data?.token ?? data?.data?.token ?? data?.accessToken;
-    const response = NextResponse.json(data, { status: 200 });
-
-    if (newToken) {
-      const cookieDomain = cookieDomainFor(req.nextUrl.hostname, process.env.COOKIE_DOMAIN ?? process.env.NEXT_PUBLIC_SSO_DOMAIN ?? undefined);
-      // A session is BOTH cookies, so a refresh renews both.
-      //
-      // This used to renew the token alone. `tec_user` kept the lifetime the
-      // sign-in gave it, so a day later the name cookie expired while the token
-      // was still being renewed — a half session: the page opened, and every
-      // screen said "Not signed in" with no way to sign in again. The values are
-      // re-issued exactly as they are, never invented: a cookie that has already
-      // lapsed stays lapsed, and the page guard sends that visitor back through
-      // SSO (P6).
-      const sessionCookieOpts = {
-        httpOnly: false, secure: true, sameSite: 'none', partitioned: true,
-        path: '/', domain: cookieDomain, maxAge: 60 * 60 * 24,
-      } as const;
-      response.cookies.set('tec_access_token', newToken, sessionCookieOpts);
-      for (const name of ['tec_user', 'tec_csrf'] as const) {
-        const raw   = req.cookies.get(name)?.value;
-        const value = name === 'tec_user' ? onceEncoded(raw) : raw;
-        if (value) response.cookies.set(name, value, sessionCookieOpts);
-      }
-    }
-    return response;
-  } catch {
-    return NextResponse.json({ error: 'Refresh failed' }, { status: 500 });
+  // A rejection never deletes the refresh cookie: it can be a lost race with a parallel
+  // rotation (see REJECTED_COOKIE in session-refresh.ts). It is marked, not retried.
+  const marker = req.cookies.get(REJECTED_COOKIE)?.value;
+  if (await isMarkedRejected(marker, refresh)) {
+    return NextResponse.json(REJECTED_BODY, { status: 401 });
   }
-}
-
-// `tec_user` as the browser must hold it: JSON, which `cookies.set` encodes once.
-// A copy written by the SSO landing before 2026-10-10 was encoded twice and reads
-// here as `%7B…`; re-issuing it unchanged renewed, for another day, a cookie that
-// getStoredUser() cannot read — a signed-in member shown the sign-in again.
-function onceEncoded(value: string | undefined): string | undefined {
-  if (!value || value.startsWith('{')) return value;
-  try {
-    const decoded = decodeURIComponent(value);
-    JSON.parse(decoded);
-    return decoded;
-  } catch {
-    return value;
+  const out = await refreshAtGateway(refresh, gateway);
+  if (out === 'rejected') {
+    const res = NextResponse.json(REJECTED_BODY, { status: 401 });
+    await markRejected(res.cookies, refresh);
+    return res;
   }
+  if (out === 'unavailable') return NextResponse.json({ error: 'Refresh unavailable' }, { status: 503 });
+
+  const res = NextResponse.json({ token: out.token }, { status: 200 });
+  const domain = cookieDomainFor(
+    req.nextUrl.hostname,
+    process.env.COOKIE_DOMAIN ?? process.env.NEXT_PUBLIC_SSO_DOMAIN ?? undefined,
+  );
+  writeRotated(res.cookies, out, domain, (name) => req.cookies.get(name)?.value);
+  if (marker) clearRejected(res.cookies);
+  return res;
 }
