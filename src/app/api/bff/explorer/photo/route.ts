@@ -5,7 +5,10 @@ import { gatewayFetch } from '@/lib/gateway-fetch';
 
 // The upload goes to object storage, not the gateway; it still needs a deadline,
 // or a stalled PUT holds the function until the platform kills it (TEC-AUDIT-0033).
-const UPLOAD_TIMEOUT_MS = 60_000;
+// It must end inside `maxDuration` (30 s, below) with room left for the presign
+// before it and the attach after it; a longer one would never fire (GPT review,
+// Tec-Explorer #75). 20 s carries the 4 MB cap at about 1.6 Mbit/s.
+const UPLOAD_TIMEOUT_MS = 20_000;
 
 // POST /api/bff/explorer/photo — upload a shop photo, whole thing server-side.
 //
