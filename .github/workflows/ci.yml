@@ -9,8 +9,8 @@ on:
 
 # One run per ref. Pushing again to a PR branch cancels the superseded run
 # instead of racing it: the last commit is the only one anyone reads, and
-# without this every intermediate push paid for a full pipeline — CI's five
-# jobs, a CodeQL analysis, a Playwright install-build-and-run — that was
+# without this every intermediate push paid for a full pipeline — CI's
+# job, a CodeQL analysis, a Playwright install-build-and-run — that was
 # obsolete before it finished.
 #
 # `main` is EXCLUDED from cancellation on purpose: a run there is the
@@ -32,12 +32,12 @@ permissions:
 jobs:
   # ── ONE job, ONE install ──────────────────────────────────────────────────
   #
-  # This was five jobs. They were correct and they were expensive, for two
-  # reasons that compound:
+  # This was five jobs: payment-policy · lint · typecheck · test · build. They
+  # were correct and they were expensive, for two reasons that compound:
   #
   #   1. FOUR of them ran `npm install` — the same install, four times, on four
   #      runners, for one commit.
-  #   2. GitHub bills each job ROUNDED UP TO THE MINUTE. The policy job is a
+  #   2. GitHub bills each job ROUNDED UP TO THE MINUTE. `payment-policy` is a
   #      handful of greps that finish in seconds and cost a full minute anyway.
   #      Five jobs means five roundings before any real work is counted.
   #
@@ -53,14 +53,72 @@ jobs:
   # e2e stays a separate workflow ON PURPOSE. It builds with different
   # `NEXT_PUBLIC_*` values (localhost gateway + E2E_MODE), and those are inlined
   # at BUILD time — so its build is a genuinely different artifact that this one
-  # cannot stand in for.
+  # cannot stand in for. Merging them would mean two builds in one job, which
+  # saves a runner and nothing else.
   verify:
     name: Verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Check payment contract + CSRF placement
-        run: "violations=0\n# ADR-009: internal-auth header + amount-as-number\nif grep -rniE 'x-service-secret|SERVICE_SECRET' src; then\n  echo \"::error::ADR-009: use x-internal-key / INTERNAL_SECRET (not x-service-secret / SERVICE_SECRET)\"\n  violations=1\nfi\nif grep -rnE 'amount:[[:space:]]*z\\.string' src | grep -qi payment; then\n  echo \"::error::ADR-009: payment amount must be a number — no z.string() for amount in payment routes\"\n  violations=1\nfi\n# P2: CSRF is middleware-only — no route-level CSRF validate-and-403\nif grep -rnE 'csrfCookie !== csrfHeader|csrfCookie === csrfHeader|CSRF validation failed|CSRF token mismatch' src/app/api 2>/dev/null; then\n  echo \"::error::CSRF must be enforced ONLY in middleware (P2). Remove route-level CSRF checks — they 403 legit Pi-Browser payments. (KB C-12 §11)\"\n  violations=1\nfi\n[ \"$violations\" -eq 0 ] && echo \"payment contract policy OK\" || exit 1\n"
+
+      # No install needed — greps over src. First, so a policy violation costs
+      # seconds instead of a full pipeline.
+      - name: Payment contract policy (ADR-009) + CSRF placement
+        run: |
+          violations=0
+          if grep -rniE 'x-service-secret|SERVICE_SECRET' src; then
+            echo "::error::ADR-009: use x-internal-key / INTERNAL_SECRET (not x-service-secret / SERVICE_SECRET)"
+            violations=1
+          fi
+          if grep -rnE 'amount:[[:space:]]*z\.string' src | grep -qi payment; then
+            echo "::error::ADR-009: payment amount must be a number — no z.string() for amount in payment routes"
+            violations=1
+          fi
+          if grep -rnE 'csrfCookie !== csrfHeader|csrfCookie === csrfHeader|CSRF validation failed|CSRF token mismatch' src/app/api 2>/dev/null; then
+            echo "::error::CSRF must be enforced ONLY in middleware (P2). Remove route-level CSRF checks — they 403 legit Pi-Browser payments. (KB C-12 §11)"
+            violations=1
+          fi
+          # Taken from Tec-Analytics' ci.yml (template #73), so making ci.yml shared removes them from no app.
+          # ── C-76 / ADR-007: every Mode-2 buy handler must guard ─────────
+          # Any component/page triggering createU2APayment() must check
+          # isHubNavigation() first (pi-test diagnostic harness is exempt).
+          handlers=$(grep -rlE 'createU2APayment\(' src/app src/components --include=*.tsx 2>/dev/null | grep -v '/pi-test/' || true)
+          for f in $handlers; do
+            if ! grep -qE 'isHubNavigation' "$f"; then
+              echo "::error::ADR-007 (C-76): $f triggers a Mode-2 Pi payment without isHubNavigation() guard"
+              violations=1
+            fi
+          done
+          # ── NEW-A: internal gateway URL must never reach the client bundle ──
+          # No NEXT_PUBLIC_* gateway var and no Railway host literal anywhere in
+          # src — the gateway is addressed server-side only (API_GATEWAY_URL).
+          if grep -rn 'NEXT_PUBLIC_API_GATEWAY_URL' src | grep -vE '__tests__|\.test\.'; then
+            echo "::error::NEW-A: NEXT_PUBLIC_API_GATEWAY_URL leaks the internal gateway URL into the client bundle. Use server-only API_GATEWAY_URL in BFF routes."
+            violations=1
+          fi
+          if grep -rniE '[a-z0-9-]+\.up\.railway\.app' src | grep -vE '__tests__|\.test\.'; then
+            echo "::error::NEW-A: hardcoded Railway host in src — internal URLs must come from server-only env, never literals in code."
+            violations=1
+          fi
+          # ── C-105 §6: merchant isolation — identity from session, NOT input ──
+          # Analytics BFF routes must derive merchant/user identity from the
+          # tec_user session cookie, never from a query param or request body.
+          if grep -rnE "searchParams\.get\(['\"](merchant|user)_?[iI]d|body\.(merchantId|userId|merchant_id|user_id)" src/app/api/bff/analytics 2>/dev/null; then
+            echo "::error::C-105 §6: analytics BFF must derive merchantId from the tec_user session cookie — never from a query param or request body (cross-merchant leak / P6)."
+            violations=1
+          fi
+          # Payment source: APP_SOURCE must be set (not the template default 'app') on a real app.
+          # An unset slug -> payment recorded as source='app' -> approve uses the default Pi key ->
+          # Pi 404 payment_not_found in Mode-2 (the July 2026 System incident, KB C-12 §11).
+          # Taken from Tec-Brookfield's ci.yml, so making ci.yml shared removes it from no app.
+          if grep -q '"name": "tec-domain-template"' package.json; then
+            echo "app-source check skipped (this IS the template)"
+          elif grep -qE "APP_SOURCE = 'app'" src/lib/app-source.ts 2>/dev/null; then
+            echo "::error::Set APP_SOURCE in src/lib/app-source.ts to your app slug (still 'app'). Mode-2 approve will fail with Pi 404 + set PI_API_KEY_<SOURCE> on payment-service. (KB C-12 §11)"
+            violations=1
+          fi
+          [ "$violations" -eq 0 ] && echo "payment contract policy OK" || exit 1
+
       # App Excellence Standard (KB audits/APP_EXPANSION_ARCHITECTURE_2026-10-11.md §2).
       # Plain Node, no install: prints the score and fails only when a check this app
       # has already passed (`.app-scorecard.json`) stops passing — a ratchet.
@@ -69,29 +127,39 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '20'
-          cache: npm
+          node-version: '22'
+          cache: 'npm'
+
       - name: Install
         run: npm install --legacy-peer-deps
+
       - name: Typecheck
         run: npm run typecheck
+
+      # Advisory, exactly as before: this step could never fail the build when it
+      # was its own job (`continue-on-error: true`), and it still cannot. It now
+      # costs the seconds it takes rather than a whole runner.
       - name: Lint
         run: npm run lint
         continue-on-error: true
-      - name: Test
-        run: npm test
+
+      # TEC-AUDIT-0037: vitest.config.ts declares a coverage floor; `npm test` never measured it,
+      # so the floor existed in 21 repositories and ran in one. This runs the same tests with it.
+      - name: Test (with the coverage floor — vitest.config.ts)
+        run: npm run test:coverage
+
       - name: Build
         run: npm run build
         env:
-          NEXT_PUBLIC_PI_SANDBOX: 'true'
+          NEXT_PUBLIC_PI_SANDBOX:      'true'
           NEXT_PUBLIC_API_GATEWAY_URL: ${{ secrets.NEXT_PUBLIC_API_GATEWAY_URL || 'https://api-gateway-production-6a68.up.railway.app' }}
-          NEXT_PUBLIC_PI_APP_ID: ${{ secrets.NEXT_PUBLIC_PI_APP_ID || 'test-app-id' }}
-      # Records /app's first-load JS against the 250 KB budget. Informational until E15
-      # is in the floor — the first reading is the baseline.
-      - name: App Excellence — performance budget
-        run: node scripts/app-scorecard.mjs --after-build
+          NEXT_PUBLIC_PI_APP_ID:       ${{ secrets.NEXT_PUBLIC_PI_APP_ID || 'test-app-id' }}
       # C-123 §11: a middleware Next.js does not load passes every unit test and
       # runs nowhere. The build's own manifest is the proof that it runs.
+      # E15 needs the build: /app first-load JS against the budget. Reported, not yet
+      # in the floor — the first reading is the baseline.
+      - name: App Excellence — performance budget
+        run: node scripts/app-scorecard.mjs --after-build
       - name: Middleware is compiled
         run: |
           node -e "const m=require('./.next/server/middleware-manifest.json').middleware; if(!m['/']){console.error('::error::middleware not compiled — it must live in src/ beside src/app (C-123 §11)');process.exit(1)} console.log('middleware compiled')"

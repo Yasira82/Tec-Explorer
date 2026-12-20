@@ -29,7 +29,7 @@ const setCookieFor = (res: Response, name: string) =>
 describe('refresh keeps the session whole', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(
-      { token: 'new-token', accessToken: 'new-token', data: { token: 'new-token', accessToken: 'new-token' } },
+      { token: 'new-token', accessToken: 'new-token', refreshToken: 'new-refresh', data: { token: 'new-token', accessToken: 'new-token' } },
     )));
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });

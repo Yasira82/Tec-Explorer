@@ -277,10 +277,15 @@ describe('no component paints a raw colour', () => {
    *   · layout — the two `theme-color` metas. A <meta> content attribute is not
    *     CSS; it takes a literal, and there are already two of them, one per
    *     scheme, which is the whole point.
+   *   · app-meta — the template's single source for the theme colour (App
+   *     Excellence Standard E11). The manifest's `theme_color` and
+   *     `background_color` and the layout metadata read it; none of them is CSS,
+   *     so it is a literal for the same reason as the metas above.
    */
   const EXEMPT_FILES = [
     'app/api/auth/sso-callback/route.ts',
     'app/layout.tsx',
+    'lib/app-meta.ts',
   ];
 
   const files = paintedFiles()
