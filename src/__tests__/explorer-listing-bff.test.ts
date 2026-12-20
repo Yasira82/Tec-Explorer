@@ -65,7 +65,7 @@ describe('GET /api/bff/explorer/listings (my listings)', () => {
     // (undefined → FREE) so featured never lit for real Pro users.
     global.fetch = vi.fn()
       .mockResolvedValueOnce(okJson({ listings: [backendBiz({ featured: false })] }))
-      .mockResolvedValueOnce(okJson({ subscription: { plan: 'PRO', isActive: true, isExpired: false } }))
+      .mockResolvedValueOnce(okJson({ subscription: { plan: 'PRO', isActive: true, isExpired: false, current_period_end: '2099-01-01T00:00:00.000Z' } }))
       .mockResolvedValueOnce(okJson({ ok: true }));
     const { GET } = await import('@/app/api/bff/explorer/listings/route');
     const res  = await GET(makeReq({ method: 'GET', cookies: { tec_access_token: 'jwt-1' } }));
@@ -75,6 +75,50 @@ describe('GET /api/bff/explorer/listings (my listings)', () => {
     const patched = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
       .some(([u]) => String(u).endsWith('/api/identity/explorer/featured'));
     expect(patched).toBe(true);
+  });
+
+  // The FEATURED sync reads Pro with the shared fail-closed reader (readProState), the
+  // same one the Pro card and Settings use. A paid plan with no `isActive`, or with no
+  // period end, is not live Pro there, so it must not keep a listing featured here.
+  const featuredPatch = () => (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+    .find(([u]) => String(u).endsWith('/api/identity/explorer/featured')) as [string, RequestInit] | undefined;
+
+  it('clears FEATURED when the paid plan has no isActive (fail closed, like the Pro card)', async () => {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(okJson({ listings: [backendBiz({ featured: true })] }))
+      .mockResolvedValueOnce(okJson({ subscription: { plan: 'PRO', isExpired: false, current_period_end: '2099-01-01T00:00:00.000Z' } }))
+      .mockResolvedValueOnce(okJson({ ok: true }));
+    const { GET } = await import('@/app/api/bff/explorer/listings/route');
+    const res  = await GET(makeReq({ method: 'GET', cookies: { tec_access_token: 'jwt-1' } }));
+    const data = await res.json();
+    expect(data.isPro).toBe(false);
+    expect(data.listings[0].featured).toBe(false);
+    const patch = featuredPatch();
+    expect(patch).toBeDefined();
+    expect(JSON.parse(String(patch?.[1].body))).toMatchObject({ featured: false });
+  });
+
+  it('clears FEATURED when the paid plan has no period end (fail closed, like the Pro card)', async () => {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(okJson({ listings: [backendBiz({ featured: true })] }))
+      .mockResolvedValueOnce(okJson({ subscription: { plan: 'PRO', isActive: true, isExpired: false } }))
+      .mockResolvedValueOnce(okJson({ ok: true }));
+    const { GET } = await import('@/app/api/bff/explorer/listings/route');
+    const res  = await GET(makeReq({ method: 'GET', cookies: { tec_access_token: 'jwt-1' } }));
+    const data = await res.json();
+    expect(data.isPro).toBe(false);
+    expect(data.listings[0].featured).toBe(false);
+    expect(JSON.parse(String(featuredPatch()?.[1].body))).toMatchObject({ featured: false });
+  });
+
+  it('sends the live period end as the featured end date for a Pro owner', async () => {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(okJson({ listings: [backendBiz({ featured: false })] }))
+      .mockResolvedValueOnce(okJson({ subscription: { plan: 'PRO', isActive: true, isExpired: false, current_period_end: '2099-01-01T00:00:00.000Z' } }))
+      .mockResolvedValueOnce(okJson({ ok: true }));
+    const { GET } = await import('@/app/api/bff/explorer/listings/route');
+    await GET(makeReq({ method: 'GET', cookies: { tec_access_token: 'jwt-1' } }));
+    expect(JSON.parse(String(featuredPatch()?.[1].body))).toEqual({ featured: true, untilIso: '2099-01-01T00:00:00.000Z' });
   });
 });
 

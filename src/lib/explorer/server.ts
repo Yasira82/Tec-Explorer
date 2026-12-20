@@ -1,7 +1,7 @@
 import { type Category, type Listing } from './directory';
 import { reportError } from '@/lib/observability/reportError';
-import { APP_SOURCE } from '@/lib/app-source';
 import { gatewayFetch } from '@/lib/gateway-fetch';
+import { resolveProState } from '@/lib/subscription/pro-status';
 
 // Server-only Explorer backend access (C-108). Calls the real Explorer search
 // module (identity-service) via the gateway with the inter-service key, and maps
@@ -192,27 +192,14 @@ export async function deleteListingBackend(
 // is commerce-owned; we READ the caller's live status and tell Explorer to set/clear
 // `featured` on their listing so the paid visibility boost reflects the real plan.
 
-/** The caller's live subscription (Pro?) + period end — read from commerce (the owner). */
+/** The caller's live subscription (Pro?) + period end — read from commerce (the owner).
+ *  It reads the answer through the shared fail-closed reader (readProState via
+ *  pro-status), the same one the Pro card and Settings use, so the FEATURED boost and
+ *  the screens never disagree: a paid plan with no `isActive` or no period end is not
+ *  Pro. No gateway, no token or any failure → not Pro. */
 export async function resolveProStatus(token: string): Promise<{ isPro: boolean; untilIso?: string }> {
-  if (!GW) return { isPro: false };
-  try {
-    const res = await gatewayFetch(`${GW}/api/commerce/subscriptions/status?app=${encodeURIComponent(APP_SOURCE)}`, {
-      headers: authHeaders(token), cache: 'no-store',
-    });
-    if (!res.ok) return { isPro: false };
-    const d = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    const root = (d.data ?? d) as Record<string, unknown>;
-    // commerce returns { data: { subscription: {...} } } — unwrap the subscription
-    // (a flat shape is also tolerated). Missing this returned FREE for real Pro users.
-    const s = ((root.subscription ?? root) ?? {}) as Record<string, unknown>;
-    const plan = String(s.plan ?? s.tier ?? '').toUpperCase();
-    const active   = s.isActive === true || s.active === true || (plan !== '' && plan !== 'FREE');
-    const expired  = s.isExpired === true;
-    const end      = s.current_period_end ?? s.currentPeriodEnd ?? s.expires_at;
-    const notExpired = !expired && (!end || new Date(String(end)).getTime() > Date.now());
-    const isPro = active && notExpired && plan !== 'FREE' && plan !== '';
-    return { isPro, untilIso: end ? String(end) : undefined };
-  } catch { return { isPro: false }; }
+  const state = await resolveProState(token);
+  return { isPro: state.pro, untilIso: state.currentPeriodEnd ?? undefined };
 }
 
 /** Set/clear the caller's FEATURED placement to match their live Pro status. Fail-safe. */
