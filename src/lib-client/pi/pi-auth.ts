@@ -127,18 +127,21 @@ export const fetchWithAuth = async (
   url: string,
   options: RequestInit = {}
 ): Promise<Response> => {
-  const res = await fetch(url, {
+  // The retry after a refresh is the same request, so both calls share one init
+  // (the JSON default plus the caller's headers) — GPT review, tec-template-base #77.
+  const init: RequestInit = {
     ...options,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(options.headers as Record<string, string> ?? {}),
     },
-  });
+  };
+  const res = await fetch(url, init);
   if (res.status === 401) {
     const newToken = await refreshAccessToken();
     if (!newToken) return res;
-    return fetch(url, { ...options, credentials: 'include' });
+    return fetch(url, init);
   }
   return res;
 };
