@@ -76,4 +76,23 @@ describe('ExplorerPro: one payment per tap', () => {
     await flush();
     expect(pay.createPaymentRecord).toHaveBeenCalledTimes(2);
   });
+
+  // Hub mode (ADR-007) hands the payment to the Hub: the handler checks Hub mode
+  // before any Pi SDK call and only sets window.location to the Hub's /hub?pay=1
+  // URL. Nothing is created here, so the in-flight guard is not needed on this path,
+  // and a second tap only sets the same location again (one page load, one Hub
+  // modal). The guard is deliberately not set here: a handoff that does not leave
+  // the page must not lock the button until a reload (GPT review, Tec-Explorer #76).
+  it('in Hub mode, two taps create no payment here and hand off to the same Hub payment', async () => {
+    pay.isHubNavigation.mockReturnValue(true);
+    const btn = await mount();
+    await act(async () => { btn.click(); btn.click(); });
+    await flush();
+    expect(pay.createPaymentRecord).not.toHaveBeenCalled();
+    expect(pay.createU2APayment).not.toHaveBeenCalled();
+    expect(pay.redirectToHubPayment).toHaveBeenCalled();
+    const calls = pay.redirectToHubPayment.mock.calls as unknown[][];
+    for (const c of calls) expect(c).toEqual(calls[0]);
+    expect(btn.disabled).toBe(false);
+  });
 });
