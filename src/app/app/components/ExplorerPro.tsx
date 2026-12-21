@@ -9,7 +9,7 @@
 // This is a SERVICE subscription (premium visibility for a business listing).
 // Explorer never processes the merchant's own sales — payments happen at the
 // merchant via tec-payment-service (C-108 §4).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { C, goldA, inkA, successA } from '@/lib-client/palette';
 import {
   isHubNavigation,
@@ -40,6 +40,9 @@ type Status = 'idle' | 'creating' | 'paying' | 'success' | 'error';
 export function ExplorerPro() {
   const [piReady, setPiReady] = useState(false);
   const [status,  setStatus]  = useState<Status>('idle');
+  // One payment per tap: a second tap in the same render passes the status check
+  // above (state is not updated yet), so the handler also holds a ref it sets at once.
+  const inFlight = useRef(false);
   const [message, setMessage] = useState('');
 
   // Reflect the real subscription (activated by commerce-service when a Pro payment
@@ -81,7 +84,7 @@ export function ExplorerPro() {
   }, []);
 
   const handleUpgrade = async () => {
-    if (status === 'creating' || status === 'paying') return;
+    if (inFlight.current || status === 'creating' || status === 'paying') return;
 
     // ADR-007 (C-76): check Hub navigation FIRST — before any Pi SDK call.
     if (isHubNavigation() || (window as { __TEC_PI_FOREIGN_SESSION?: boolean }).__TEC_PI_FOREIGN_SESSION
@@ -90,6 +93,7 @@ export function ExplorerPro() {
       return;
     }
 
+    inFlight.current = true;
     setStatus('creating');
     setMessage('');
     try {
@@ -112,6 +116,8 @@ export function ExplorerPro() {
     } catch (err) {
       setStatus('error');
       setMessage(asText(err) || 'Payment failed. Please try again.');
+    } finally {
+      inFlight.current = false;
     }
   };
 
