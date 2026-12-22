@@ -4,6 +4,7 @@ import { jwtVerify }                 from 'jose';
 import { cookieDomainFor }           from '@/lib/cookie-domain';
 import { HUB_HOSTS }                 from '@/lib/pi-network';
 import { log }                       from '@/lib/observability/logger';
+import { safePath }                  from '@/lib/safe-path';
 import { firstUse }                  from '@/lib/sso-once';
 
 // Hub SSO landing — C-123 compliant (Pi Browser Session & Cookie Spec):
@@ -35,10 +36,7 @@ const markJtiUsed = (jti: string): void => {
 
 export async function GET(req: NextRequest) {
   const token       = req.nextUrl.searchParams.get('token');
-  const rawRedirect = req.nextUrl.searchParams.get('redirect') ?? DEFAULT_REDIRECT;
-  // Block open redirect: only same-origin absolute paths (no //host, no /\host,
-  // no scheme).
-  const redirect = /^\/(?![/\\])/.test(rawRedirect) ? rawRedirect : DEFAULT_REDIRECT;
+  const redirect    = safePath(req.nextUrl.searchParams.get('redirect'), DEFAULT_REDIRECT);
 
   // A token this landing cannot use → go on to the page, signed out, exactly as
   // a visit without a token would (C-123 §7, §12). The Hub's Quest and campaign
@@ -126,7 +124,7 @@ export async function GET(req: NextRequest) {
   const html = `<!doctype html>
 <html><head><meta charset="utf-8"><title>TEC App — Signing in…</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<noscript><meta http-equiv="refresh" content="0;url=${redirect.replace(/"/g, '')}"></noscript>
+<noscript><meta http-equiv="refresh" content="0;url=${DEFAULT_REDIRECT}"></noscript>
 </head>
 <body style="margin:0;background:#050816;color:#FBB44A;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">
 <div style="text-align:center"><div style="font-size:28px;font-weight:900">🧭 TEC EXPLORER</div>
