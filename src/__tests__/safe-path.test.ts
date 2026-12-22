@@ -29,4 +29,12 @@ describe('safePath', () => {
     expect(landing).toMatch(/safePath\(req\.nextUrl\.searchParams\.get\('redirect'\), /);
     expect(landing).not.toMatch(/rawRedirect/);
   });
+
+  // HTML reads an attribute in its own way, after safePath has answered. So the page's part for a browser without
+  // JavaScript goes to the default page, and the return path is only ever a string in the script.
+  it('the landing puts no return path in its HTML', () => {
+    const landing = readFileSync('src/app/api/auth/sso-callback/route.ts', 'utf8');
+    expect(landing.match(/http-equiv="refresh" content="[^"]*"/g)).toEqual([expect.stringMatching(/content="0;url=(\$\{DEFAULT_REDIRECT\}|\/hub)"$/)]);
+    expect(landing.match(/\$\{[^}]*\bredirect\b[^}]*\}/g)).toEqual(['${esc(JSON.stringify(redirect))}']);
+  });
 });
