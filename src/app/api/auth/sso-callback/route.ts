@@ -4,6 +4,7 @@ import { jwtVerify }                 from 'jose';
 import { cookieDomainFor }           from '@/lib/cookie-domain';
 import { HUB_HOSTS }                 from '@/lib/pi-network';
 import { log }                       from '@/lib/observability/logger';
+import { safePath }                  from '@/lib/safe-path';
 import { firstUse }                  from '@/lib/sso-once';
 
 // Hub SSO landing — C-123 compliant (Pi Browser Session & Cookie Spec):
@@ -35,10 +36,7 @@ const markJtiUsed = (jti: string): void => {
 
 export async function GET(req: NextRequest) {
   const token       = req.nextUrl.searchParams.get('token');
-  const rawRedirect = req.nextUrl.searchParams.get('redirect') ?? DEFAULT_REDIRECT;
-  // Block open redirect: only same-origin absolute paths (no //host, no /\host,
-  // no scheme).
-  const redirect = /^\/(?![/\\])/.test(rawRedirect) ? rawRedirect : DEFAULT_REDIRECT;
+  const redirect    = safePath(req.nextUrl.searchParams.get('redirect'), DEFAULT_REDIRECT);
 
   // A token this landing cannot use → go on to the page, signed out, exactly as
   // a visit without a token would (C-123 §7, §12). The Hub's Quest and campaign
