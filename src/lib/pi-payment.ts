@@ -29,9 +29,7 @@ export interface PaymentResult {
   message?:   string;
 }
 
-// TODO(new app): set your app slug.
-const APP_SOURCE = 'explorer';
-
+import { APP_SOURCE } from './app-source';
 import { hubPaymentOrigin, isHubReferrer } from '@/lib/pi-network';
 import { piSession } from '@/lib/pi/pi-session';
 import { PiRuntime } from '@/lib/pi/PiRuntime';

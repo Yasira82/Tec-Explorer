@@ -15,6 +15,29 @@ const hangingFetch = () =>
   }));
 
 describe('gatewayFetch', () => {
+  it.each([
+    ['none',     undefined],
+    ['an object', { Authorization: 'Bearer t' }],
+    ['Headers',  new Headers({ Authorization: 'Bearer t' })],
+  ])('sends a request id when the caller has none (headers: %s)', async (_n, headers) => {
+    const spy = vi.fn(async (_u: unknown, _i?: RequestInit) => new Response('{}'));
+    vi.stubGlobal('fetch', spy);
+    await gatewayFetch('https://gw.test/api/x', { headers });
+    const sent = new Headers(spy.mock.calls[0]![1]!.headers);
+    expect(sent.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent.get('authorization')).toBe(headers ? 'Bearer t' : null);
+  });
+
+  it("keeps the caller's own request id, and logs it when the gateway fails, without the query", async () => {
+    const spy = vi.fn(async (_u: unknown, _i?: RequestInit) => new Response('{}', { status: 503 }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', spy);
+    await gatewayFetch('https://gw.test/api/x?who=me', { headers: { 'X-Request-Id': 'mine-12345' } });
+    expect(new Headers(spy.mock.calls[0]![1]!.headers).get('x-request-id')).toBe('mine-12345');
+    expect(log).toHaveBeenCalledWith('[gateway]', 503, '/api/x', 'mine-12345');
+    log.mockRestore();
+  });
+
   it('gives up on a gateway that never answers', async () => {
     vi.stubGlobal('fetch', hangingFetch());
     const err = await gatewayFetch('https://gw.test/api/x', {}, 30).catch((e) => e);
