@@ -37,6 +37,22 @@ const deadlineFor = (input: string | URL): number =>
 // Statuses whose Response must have no body (the Response constructor throws otherwise).
 const NULL_BODY = new Set([101, 204, 205, 304]);
 
+/**
+ * One id per call, from here to the payment audit row (TEC-AUDIT-0064). The gateway keeps an
+ * `x-request-id` it is given and passes it on; without one it makes its own, which this side
+ * never sees. A caller's own id wins. The shape the caller used for its headers is kept.
+ */
+function withRequestId(init: RequestInit): { init: RequestInit; requestId: string } {
+  const given = new Headers(init.headers).get('x-request-id');
+  if (given) return { init, requestId: given };
+  const requestId = crypto.randomUUID();
+  const h = init.headers;
+  const headers: HeadersInit = h instanceof Headers || Array.isArray(h)
+    ? [...new Headers(h).entries(), ['x-request-id', requestId]]
+    : { ...h, 'x-request-id': requestId };
+  return { init: { ...init, headers }, requestId };
+}
+
 export async function gatewayFetch(
   input: string | URL,
   init: RequestInit = {},
@@ -49,9 +65,12 @@ export async function gatewayFetch(
     () => deadline.abort(new DOMException(`gateway did not answer in ${timeoutMs} ms`, 'TimeoutError')),
     timeoutMs,
   );
+  const { init: sent, requestId } = withRequestId(init);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
   try {
-    const res = await fetch(input, { ...init, signal });
+    const res = await fetch(input, { ...sent, signal });
+    // The id to search the backend logs for. Path only: a query can carry a person's data.
+    if (res.status >= 500) console.error('[gateway]', res.status, new URL(String(input), 'http://gw').pathname, requestId);
     // Nothing to read (a 204, or a stand-in without a stream): hand it back as is.
     if (!res.body || NULL_BODY.has(res.status)) return res;
     // Read the body while the deadline still runs (see above), then hand the caller
